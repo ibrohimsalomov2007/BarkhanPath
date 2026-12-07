@@ -1,0 +1,16 @@
+{
+  "name": "BarkhanPath",
+  "version": "0.2.0",
+  "description": "Barkhan's Pathing: easy-to-use advanced path following for mobile robots, with a built-in WiFi tuning web page",
+  "keywords": "robot, path, odometry, pid, encoder, tank, mecanum, esp32",
+  "repository": { "type": "git", "url": "https://github.com/ibrohimsalomov2007/BarkhanPath.git" },
+  "authors": [{ "name": "Ibrohim Salomov" }],
+  "frameworks": "arduino",
+  "platforms": "espressif32",
+  "dependencies": [
+    { "owner": "bblanchon", "name": "ArduinoJson", "version": "^7.0.0" },
+    { "owner": "esp32async", "name": "ESPAsyncWebServer", "version": "^3.6.0" },
+    { "owner": "esp32async", "name": "AsyncTCP", "version": "^3.3.0" }
+  ],
+  "export": { "exclude": ["extras/sim/sim_test", "extras/sim/sim_server", "extras/sim/*.o"] }
+}
