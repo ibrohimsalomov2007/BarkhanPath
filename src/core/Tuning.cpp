@@ -138,7 +138,7 @@ class LocStep : public Step {
     if (theta < 0.5f) { fail(*this, "Spin at least 90 degrees"); return; }
     switch (t) {
       case LocalizerType::DriveEncoders:
-        if (!imu) put("trackWidth", (dist[1] - dist[0]) / theta);
+        put("trackWidth", (dist[1] - dist[0]) / theta);  // also used by the L1 follower
         break;
       case LocalizerType::TwoWheelImu:
         if (!imu) { fail(*this, "Two-wheel localizer needs a working IMU"); return; }

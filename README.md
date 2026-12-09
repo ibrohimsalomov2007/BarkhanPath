@@ -96,6 +96,23 @@ A tank always uses tangent or reverse tangent. Also: `hold(x, y, deg)`, `goTo(x,
 `drive(forward, strafe, turn)`, `stop()`, `pose()`, `isBusy()`.
 Coordinates: x forward from the start pose, y left, angles counter-clockwise.
 
+## Two followers for tank robots
+
+Tank robots can use either follower. Turn on `useL1` on the website (or set
+`robot.config().fs.useL1 = true`) to switch from Foresight to L1 guidance
+([Park, Deyst & How, 2004](https://doi.org/10.2514/6.2004-4900)):
+
+- **Steering**: aim at the point on the path `l1Distance` ahead and turn at
+  `omega = 2 V sin(eta) / L1`, where `eta` is the angle between the direction of travel
+  and the line to that point. One setting, with fixed damping (0.707).
+  Keep `l1Distance` under twice the radius of the tightest curve.
+- **Speed**: `v = min(v_max, sqrt(2 a_brake s))`, where `s` is the distance left. Uses the
+  measured `natFwdDecel` unless `l1BrakeDecel` is set.
+
+`make run` in `extras/sim` drives both followers over the same paths, also with a
+starting offset, a 20% weaker battery and a grippier floor, and prints the results.
+The simulator has no wheel slip or sensor noise, so real-robot results will differ.
+
 ## Inside
 
 ```
@@ -103,7 +120,8 @@ src/core/        board-independent C++
   Path           Bezier curves, chains, heading interpolation
   Localizer      encoders / pods / IMU -> pose and velocity (pose exponential)
   Drivetrain     mecanum and tank mixing, power scaling
-  Foresight      the follower (ported from Pedro Pathing 3)
+  Foresight      the main follower (ported from Pedro Pathing 3)
+  L1             second follower for tank robots: L1 guidance + braking-limited speed
   Robot          modes: follow, hold, manual, idle, tuning steps
   Tuning         the auto-tune steps and tests
   Protocol       JSON messages for the website
