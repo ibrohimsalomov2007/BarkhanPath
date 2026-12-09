@@ -637,11 +637,12 @@ const CONST=[
  ["Drive limits",["maxFwdVel","maxStrafeVel","natFwdDecel","natStrafeDecel","maxPower"]],
  ["Braking model (distance = linear·v + quadratic·v²)",["linBrakeFwd","quadBrakeFwd","linBrakeStrafe","quadBrakeStrafe","headBrakeLin","headBrakeQuad","maxBrakingPower","brakeAggression"]],
  ["Controllers",["headingP","headingI","headingD","headingKS","fwdTransPrimary","fwdTransSecondary","strafeTransPrimary","strafeTransSecondary","transThreshold","coastKV","brakeKV","tankSteerGain"]],
+ ["L1 follower, tank (turn on with useL1)",["l1Distance","l1BrakeDecel","l1SpeedKP","l1TurnKP","l1MinSpeed"]],
  ["Constraints (0 = none)",["maxVel","maxAccel","maxDecel","maxPathSpeed","maxDecelScale","coastDownToVelocity"]],
  ["Behaviour",["headingDeviationTol","translationalDeviationTol","headingDriveRatio","holdTransScale","holdHeadScale","minCorrectionDist","parametricT","headingConstraint","translationalConstraint","velocityConstraint","timeoutMs"]],
  ["Localizer",["tpm0","tpm1","tpm2","fwdPodY","strafePodX","leftPodY","rightPodY","trackWidth","velFilter"]],
 ];
-const FLAGS=["brakeAtEnd","pathSkip","cosineScale","holdEnd","imuInverted"];
+const FLAGS=["brakeAtEnd","pathSkip","cosineScale","holdEnd","useL1","imuInverted"];
 function fillConst(){
   if(!cfg)return;const t=$("#constTable");
   t.innerHTML=CONST.map(([g,ks])=>`<tr><td colspan="2" style="color:var(--text);font-weight:600;padding-top:12px">${g}</td></tr>`+ks.map(k=>`<tr><td>${k}</td><td><input type="number" step="any" data-c="${k}" value="${+(+cfg[k]).toPrecision(6)}"></td></tr>`).join("")).join("")+
