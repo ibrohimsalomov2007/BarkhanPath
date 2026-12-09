@@ -74,6 +74,13 @@ struct ForesightConfig {
   float translationalConstraint = 0.0025f, velocityConstraint = 0.0025f, timeoutMs = 100;
   // tank only: how strongly sideways error turns the robot back to the path (rad per m)
   float tankSteerGain = 6.0f;
+  // tank only: L1 guidance follower instead of Foresight (see L1.h)
+  bool useL1 = false;
+  float l1Distance = 0.3f;    // look-ahead L1 (m). Keep under 2x the tightest curve radius
+  float l1BrakeDecel = 0;     // braking deceleration for the speed profile (m/s^2), 0 = natFwdDecel
+  float l1SpeedKP = 1.0f;     // power per m/s of speed error
+  float l1TurnKP = 1.0f;      // power per rad/s of turn-rate error
+  float l1MinSpeed = 0.05f;   // m/s, keeps the robot creeping to the end
 };
 
 struct LocalizerConfig {
@@ -149,6 +156,8 @@ void visitNumbers(Config& c, F f) {
   f("parametricT", s.parametricT); f("headingConstraint", s.headingConstraint);
   f("translationalConstraint", s.translationalConstraint); f("velocityConstraint", s.velocityConstraint);
   f("timeoutMs", s.timeoutMs); f("tankSteerGain", s.tankSteerGain);
+  f("l1Distance", s.l1Distance); f("l1BrakeDecel", s.l1BrakeDecel);
+  f("l1SpeedKP", s.l1SpeedKP); f("l1TurnKP", s.l1TurnKP); f("l1MinSpeed", s.l1MinSpeed);
   LocalizerConfig& l = c.loc;
   f("tpm0", l.ticksPerMeter[0]); f("tpm1", l.ticksPerMeter[1]); f("tpm2", l.ticksPerMeter[2]);
   f("fwdPodY", l.fwdPodY); f("strafePodX", l.strafePodX);
@@ -160,7 +169,7 @@ void visitNumbers(Config& c, F f) {
 template <typename F>
 void visitFlags(Config& c, F f) {
   f("brakeAtEnd", c.fs.brakeAtEnd); f("pathSkip", c.fs.pathSkip);
-  f("cosineScale", c.fs.cosineScale); f("holdEnd", c.fs.holdEnd);
+  f("cosineScale", c.fs.cosineScale); f("holdEnd", c.fs.holdEnd); f("useL1", c.fs.useL1);
   f("imuInverted", c.imu.inverted); f("slowDecay", c.slowDecay);
 }
 

@@ -10,6 +10,7 @@
 #include "Config.h"
 #include "Drivetrain.h"
 #include "Foresight.h"
+#include "L1.h"
 #include "Localizer.h"
 #include "Path.h"
 
@@ -82,7 +83,8 @@ class Robot {
   const MotionState& state() const { return loc_->state(); }
   const Pose& pose() const { return loc_->pose(); }
   const Config& config() const { return *cfg_; }
-  const ForesightDebug& followerDebug() const { return fs_.debug(); }
+  const ForesightDebug& followerDebug() const { return l1Active_ ? l1_.debug() : fs_.debug(); }
+  Vec2 l1Reference() const { return l1_.referencePoint(); }
   Drivetrain& drivetrain() { return *dt_; }
   Localizer& localizer() { return *loc_; }
   Foresight& foresight() { return fs_; }
@@ -104,6 +106,8 @@ class Robot {
   IMotor* motors_[4] = {nullptr, nullptr, nullptr, nullptr};
   RobotEvents* events_ = nullptr;
   Foresight fs_;
+  L1Follower l1_;
+  bool l1Active_ = false;
   PathTracker tracker_;
   Pose holdPose_;
   bool holdScaling_ = false, holdEnd_ = true;

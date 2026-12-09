@@ -21,6 +21,7 @@ void Robot::begin(Config* cfg, Drivetrain* dt, Localizer* loc, IMotor* const mot
   loc_ = loc;
   for (int i = 0; i < 4; ++i) motors_[i] = motors[i];
   fs_.setConfig(&cfg_->fs);
+  l1_.setConfig(cfg_);
   applyConfig();
   stop();
 }
@@ -35,6 +36,7 @@ void Robot::follow(const Path& p, bool holdEnd) {
   step_.reset();
   tracker_.start(p);
   fs_.reset();
+  l1_.reset();
   holdEnd_ = holdEnd;
   mode_ = Mode::Follow;
   watchdog_ = false;
@@ -148,6 +150,8 @@ void Robot::update(uint32_t nowUs) {
 }
 
 void Robot::runFollower(Mode& m, float dt) {
+  // L1 is for normal path following on tank robots; tuning steps always use Foresight.
+  l1Active_ = m == Mode::Follow && &m != &sub_ && cfg_->fs.useL1 && !dt_->holonomic();
   if (m == Mode::Follow) {
     if (tracker_.done()) {
       if (holdEnd_ || &m == &sub_) {
@@ -155,12 +159,15 @@ void Robot::runFollower(Mode& m, float dt) {
         holdScaling_ = false;
         fs_.reset();
         m = Mode::Hold;
+        l1Active_ = false;
       } else {
         stop();
         return;
       }
     } else {
-      dt_->drive(fs_.calculatePath(*dt_, tracker_, loc_->state(), dt), false);
+      DrivePowers p = l1Active_ ? l1_.calculatePath(tracker_, loc_->state(), dt)
+                                : fs_.calculatePath(*dt_, tracker_, loc_->state(), dt);
+      dt_->drive(p, false);
       return;
     }
   }

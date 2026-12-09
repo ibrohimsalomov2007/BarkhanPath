@@ -2,7 +2,7 @@
 # Needs g++ and ArduinoJson 7 (set ARDUINOJSON to its src folder, e.g.
 #   make run ARDUINOJSON=~/Arduino/libraries/ArduinoJson/src).
 ARDUINOJSON ?= $(HOME)/Arduino/libraries/ArduinoJson/src
-CORE = ../../src/core/Robot.cpp ../../src/core/Tuning.cpp ../../src/core/Foresight.cpp \
+CORE = ../../src/core/Robot.cpp ../../src/core/Tuning.cpp ../../src/core/Foresight.cpp ../../src/core/L1.cpp \
        ../../src/core/Localizer.cpp ../../src/core/Path.cpp ../../src/core/Protocol.cpp
 FLAGS = -std=c++17 -O2 -Wall -Wextra -I$(ARDUINOJSON)
 
