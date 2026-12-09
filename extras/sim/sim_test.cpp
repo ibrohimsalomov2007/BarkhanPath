@@ -1,6 +1,8 @@
 // Host-side tests for Barkhan's Pathing: run the real core (localizers,
 // Foresight follower, auto-tuners, protocol) against a simulated robot.
 // Build/run: make run
+#include <algorithm>
+#include <cmath>
 #include <cstdio>
 #include <string>
 #include <vector>
@@ -256,6 +258,137 @@ static void pathTests(Harness& H, const char* label) {
   CHECK(holdE < 0.02f, "%s hold: pushed ~9 cm away, came back to %.1f cm", label, holdE * 100);
 }
 
+
+// ---------------------------------------------------------------- L1 vs Foresight
+// Same tank robot, same tuning, same paths. L1 guidance (Park, Deyst & How 2004)
+// with the braking-limited speed profile against Foresight, in normal conditions
+// and with the changes that hurt real robots: a starting offset, a weaker battery
+// and a grippier floor (both without re-tuning).
+
+struct RunResult { float maxOff = 0, rmsOff = 0, stopErr = 0, endErr = 0, secs = 0; bool ok = false; };
+
+static std::vector<Vec2> sampled(const Path& p) {
+  std::vector<Vec2> pts;
+  for (size_t i = 0; i < p.size(); ++i) {
+    const Curve& c = p.segment(i).curve;
+    int n = std::max(2, (int)(c.length() / 0.002f));
+    for (int k = 0; k <= n; ++k) pts.push_back(c.get(c.parameter((float)k / n)));
+  }
+  return pts;
+}
+static float offPath(const std::vector<Vec2>& pts, Vec2 q) {
+  float best = 1e9f;
+  for (size_t i = 0; i + 1 < pts.size(); ++i) {
+    Vec2 a = pts[i], d = pts[i + 1] - a;
+    float t = clampf((q - a).dot(d) / std::fmax(d.norm2(), 1e-12f), 0, 1);
+    best = std::fmin(best, (a + d * t - q).norm());
+  }
+  return best;
+}
+
+static RunResult runOnce(Harness& H, const Path& p, Pose start) {
+  H.robot.stop();
+  H.s.x = start.x; H.s.y = start.y; H.s.h = start.heading;
+  H.s.vx = H.s.vy = H.s.w = 0;
+  // teleporting makes the IMU jump; let the localizer take that in, then reset the pose
+  H.run(0.05f);
+  H.robot.setPose(start);
+  H.run(0.3f);  // velocity estimate settles back to zero
+  H.robot.setPose(start);
+  std::vector<Vec2> pts = sampled(p);
+  Pose end = p.endPose();
+  RunResult r;
+  H.robot.follow(p);
+  double sum = 0;
+  int n = 0, i = 0;
+  bool stopped = false;
+  for (; i < 20000; ++i) {
+    H.tick();
+    if (H.robot.mode() == Mode::Follow) {
+      if (i % 5 == 0) {
+        float e = offPath(pts, Vec2((float)H.s.x, (float)H.s.y));
+        r.maxOff = std::fmax(r.maxOff, e);
+        sum += e * e; ++n;
+      }
+    } else if (!stopped) {
+      stopped = true;
+      r.secs = i / 1000.0f;
+      r.stopErr = H.trueErr(end.x, end.y);  // where the follower itself brought the robot
+    }
+    if (!H.robot.busy()) break;
+  }
+  if (!stopped) { r.secs = i / 1000.0f; r.stopErr = H.trueErr(end.x, end.y); }
+  H.run(1.0f);
+  r.endErr = H.trueErr(end.x, end.y);
+  r.rmsOff = n ? (float)std::sqrt(sum / n) : 0;
+  r.ok = i < 20000;
+  return r;
+}
+
+static void compareFollowers(Harness& H) {
+  struct NamedPath { const char* name; Path p; Pose start; };
+  std::vector<NamedPath> paths = {
+      {"line 1.2 m", line({0, 0}, {1.2f, 0}).tangent(), Pose(0, 0, 0)},
+      {"line back (reverse)", line({1.2f, 0}, {0, 0}).reverseTangent(), Pose(1.2f, 0, 0)},
+      {"quarter circle", curve({{0, 0}, {0.8f, 0}, {0.8f, 0.8f}}).tangent(), Pose(0, 0, 0)},
+      {"U-turn", curve({{0, 0}, {0.9f, 0}, {0.9f, 0.7f}, {0, 0.7f}}).tangent(), Pose(0, 0, 0)},
+      {"S-curve", curve({{0, 0}, {0.6f, 0}, {0.6f, 0.5f}, {1.2f, 0.5f}}).tangent(), Pose(0, 0, 0)},
+      {"S + line chain",
+       chain({curve({{0, 0}, {0.6f, 0}, {0.6f, 0.5f}, {1.2f, 0.5f}}), line({1.2f, 0.5f}, {2.0f, 0.5f})}).tangent(),
+       Pose(0, 0, 0)},
+  };
+  struct Cond { const char* name; float offset; double vFree, fric, visc; };
+  const double v0 = H.s.vFree, fx0 = H.s.fricX, fw0 = H.s.fricW, vx0 = H.s.viscX, vw0 = H.s.viscW;
+  std::vector<Cond> conds = {
+      {"normal", 0, 1.0, 1.0, 1.0},
+      {"starts 8 cm off the path", 0.08f, 1.0, 1.0, 1.0},
+      {"battery 20% weaker", 0, 0.8, 1.0, 1.0},
+      {"grippy floor (friction x1.6)", 0, 1.0, 1.6, 1.5},
+  };
+  struct Fol { const char* name; bool l1; float L1; };
+  std::vector<Fol> fols = {{"Foresight", false, 0}, {"L1 0.20 m", true, 0.20f}, {"L1 0.30 m", true, 0.30f},
+                           {"L1 0.45 m", true, 0.45f}};
+  printf("  columns: max / RMS off-path (cm), stop error when the follower finished (cm),\n"
+         "           end error after holding 1 s (cm), time to finish (s)\n");
+  float worstL1Nominal = 0;
+  for (auto& cd : conds) {
+    printf("\n  == %s ==\n", cd.name);
+    H.s.vFree = v0 * cd.vFree;
+    H.s.fricX = fx0 * cd.fric; H.s.fricW = fw0 * cd.fric;
+    H.s.viscX = vx0 * cd.visc; H.s.viscW = vw0 * cd.visc;
+    printf("  %-22s", "path");
+    for (auto& f : fols) printf(" | %-27s", f.name);
+    printf("\n");
+    float sumMax[8] = {0}, sumStop[8] = {0};
+    for (auto& np : paths) {
+      printf("  %-22s", np.name);
+      Pose st = np.start;
+      Vec2 lateral = Vec2::polar(1, st.heading + kPi / 2) * cd.offset;
+      st.x += lateral.x; st.y += lateral.y;
+      for (size_t k = 0; k < fols.size(); ++k) {
+        H.cfg.fs.useL1 = fols[k].l1;
+        if (fols[k].l1) H.cfg.fs.l1Distance = fols[k].L1;
+        RunResult r = runOnce(H, np.p, st);
+        printf(" | %4.1f/%4.1f %4.1f %4.1f %4.2fs%s", r.maxOff * 100, r.rmsOff * 100, r.stopErr * 100, r.endErr * 100,
+               r.secs, r.ok ? " " : "!");
+        sumMax[k] += r.maxOff; sumStop[k] += r.stopErr;
+        if (cd.offset == 0 && cd.vFree == 1.0 && cd.fric == 1.0 && fols[k].l1 && fols[k].L1 == 0.30f)
+          worstL1Nominal = std::fmax(worstL1Nominal, std::fmax(r.maxOff, r.endErr));
+      }
+      printf("\n");
+    }
+    printf("  %-22s", "average");
+    for (size_t k = 0; k < fols.size(); ++k)
+      printf(" | max %4.1f  stop %4.1f        ", sumMax[k] / paths.size() * 100, sumStop[k] / paths.size() * 100);
+    printf("\n");
+  }
+  H.s.vFree = v0; H.s.fricX = fx0; H.s.fricW = fw0; H.s.viscX = vx0; H.s.viscW = vw0;
+  H.cfg.fs.useL1 = false;
+  H.cfg.fs.l1Distance = 0.3f;
+  CHECK(worstL1Nominal < 0.05f, "L1 (0.30 m) follows every path within %.1f cm in normal conditions",
+        worstL1Nominal * 100);
+}
+
 static void testPathMath() {
   printf("Path math\n");
   Curve l({{0, 0}, {2, 0}});
@@ -340,6 +473,9 @@ int main() {
     tuneForesight(H);
     printf(" Paths\n");
     pathTests(H, "tank");
+    printf("  track width from the spin tuner: %.3f m (true %.3f)\n", H.cfg.loc.trackWidth, 2 * H.s.k);
+    printf("\n L1 guidance vs Foresight (same robot, same tuning)\n");
+    compareFollowers(H);
   }
   printf("\n");
   testProtocol();
