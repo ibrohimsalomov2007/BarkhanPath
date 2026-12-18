@@ -169,7 +169,7 @@ table.const input{max-width:140px}
 
 <!-- ======================= TUNE ======================= -->
 <section class="tab" id="tab-tune">
-<p class="hint">The same procedure as Pedro Pathing 3: <b>Drivetrain</b> → <b>Localizer</b> → <b>Foresight</b>. Each result is applied right away; press <b>Save to robot</b> to keep it.
+<p class="hint">The same procedure as Pedro Pathing 3: <b>Drivetrain</b> → <b>Localizer</b> → <b>Foresight</b>. Each result is applied and saved to the robot right away, so it stays after the robot is turned off.
   <button class="pri sm" id="saveTune" style="margin-left:6px">Save to robot</button></p>
 <div class="grid">
   <div class="card">
@@ -227,7 +227,11 @@ table.const input{max-width:140px}
       <option value="linear">Turn smoothly from → to</option>
       <option value="facing">Always face a point</option></select></label>
     <div class="row" id="hArgs"></div>
+    <div class="sub">Test paths</div>
+    <div class="row"><button class="sm" data-tp="line">Line 1.25 m</button><button class="sm" data-tp="u">U-turn</button><button class="sm" data-tp="s">S-curve</button></div>
+    <p class="hint">Puts the robot at 0,0 facing 0° and loads the path. Place the robot on the start mark first.</p>
     <div class="row"><button class="pri" id="runPath">Run path</button><button id="undoPt">Undo</button><button id="clearPts">Clear</button></div>
+    <p class="hint" id="runRes">Last run: <b id="rrF">–</b> · max off-path <b id="rrMax">–</b> · robot x <b id="rrX">–</b>, y <b id="rrY">–</b></p>
     <div class="row"><button id="exportCode">Export code</button><button id="clearTrail">Clear trail</button></div>
     <div class="sub">Position</div>
     <div class="row"><button id="resetPose">Robot is at 0,0 facing 0°</button></div>
@@ -284,7 +288,9 @@ function setConn(){const c=$("#conn");c.textContent=connected?"connected":"disco
 function log(s){const l=$("#log");l.insertAdjacentHTML("afterbegin",`<div>${new Date().toLocaleTimeString()}  ${esc(s)}</div>`);while(l.children.length>80)l.lastChild.remove();}
 let toastT=0;function toast(s){const t=$("#toast");t.textContent=s;t.classList.add("show");clearTimeout(toastT);toastT=setTimeout(()=>t.classList.remove("show"),3000);}
 function setDirty(d){$("#dirty").style.display=d?"":"none";}
-function liveSet(obj){Object.assign(cfg,obj);send({t:"setConfig",cfg:obj});setDirty(true);fillConst();}
+// Tuning results and constant edits are saved to the robot right away, so
+// they survive a power cycle without pressing Save.
+function liveSet(obj){Object.assign(cfg,obj);send({t:"setConfig",cfg:obj,save:true});setDirty(true);fillConst();}
 function saveAll(){if(cfg)send({t:"setConfig",cfg,save:true});}
 
 function onMsg(m){
@@ -295,12 +301,25 @@ function onMsg(m){
       fillSetup();buildTune();buildTests();fillConst();updateDriveUi();setDirty(false);break;
     case "stepDone":onStepDone(m);break;
     case "log":log(m.msg);break;
-    case "saved":if(m.reboot)toast("Saved. The robot is rebooting…");else{toast(m.saved?"Saved to robot":"Applied");if(m.saved)setDirty(false);}break;
+    case "saved":if(m.reboot)toast("Saved. The robot is rebooting…");else if(m.saved){toast("Saved to robot");setDirty(false);}else toast("Applied, but NOT saved: press Save to robot");break;
     case "error":toast("Error: "+m.msg);log("error: "+m.msg);if(running){running.el.className="step fail";running=null;}break;
   }
 }
+// Result of the last path run, for the hardware test sheet: the largest
+// distance from the path while following, and where the robot ended up
+// (updated for 1.5 s after following stops, while it settles).
+let runTrack=null;
+function followerName(){return cfg&&cfg.useL1&&!isMec()?`L1 ${(+cfg.l1Distance).toFixed(2)} m`:"Foresight";}
+function trackRun(m){
+  if(m.mode==="follow"){
+    if(!runTrack||runTrack.done){runTrack={max:0,done:false,f:followerName()};$("#rrF").textContent=runTrack.f+" (running)";$("#rrX").textContent=$("#rrY").textContent="–";}
+    if(m.te!=null)runTrack.max=Math.max(runTrack.max,Math.abs(m.te));
+    $("#rrMax").textContent=(runTrack.max*100).toFixed(1)+" cm";
+  }else if(runTrack&&!runTrack.done){runTrack.done=true;runTrack.end=m.rt;$("#rrF").textContent=runTrack.f;}
+  if(runTrack&&runTrack.done&&m.rt-runTrack.end<1500){$("#rrX").textContent=fmt(m.x)+" m";$("#rrY").textContent=fmt(m.y)+" m";}
+}
 function onTel(m){
-  tel=m;m.rt=performance.now();
+  tel=m;m.rt=performance.now();trackRun(m);
   hist.push(m);while(hist.length&&m.rt-hist[0].rt>12000)hist.shift();
   const l=trail[trail.length-1];
   if(!l||Math.hypot(l[0]-m.x,l[1]-m.y)>0.01){trail.push([m.x,m.y]);if(trail.length>4000)trail.shift();}
@@ -475,6 +494,27 @@ function onStepDone(m){
   if(queue.length){if($("#pauseBetween").checked){toast("Step done. Put the robot back, then press Run all again.");queue=[];}else{const n=queue.shift();setTimeout(n,1500);}}
 }
 
+// Track width check: turn the two tape offsets into the real angle and correct trackWidth.
+// The robot spun left, so a mark left of the tape at the front means it turned too far.
+function twForm(el,v){
+  const res=el.querySelector(".res"),f=document.createElement("div");f.className="ins";
+  const side=k=>`<select data-s="${k}"><option value="1">left of the tape</option><option value="-1">right of the tape</option></select>`;
+  f.innerHTML=`<label class="f">front mark off by (cm)<input type="number" step="any" data-m="f" value="0"></label>${side("f")}
+    <label class="f">back mark off by (cm)<input type="number" step="any" data-m="b" value="0"></label>${side("b")}
+    <label class="f">front to back mark (cm)<input type="number" step="any" data-m="d" value="20"></label>
+    <button class="pri sm">Apply</button><div class="hint" data-o></div>`;
+  res.appendChild(f);
+  const num=k=>+f.querySelector(`[data-m="${k}"]`).value,sg=k=>+f.querySelector(`[data-s="${k}"]`).value;
+  f.querySelector("button").onclick=()=>{
+    const d=num("d"),out=f.querySelector("[data-o]");
+    if(!(d>0)){out.innerHTML='<span class="bad">Enter the distance between the marks</span>';return;}
+    const e=Math.atan2(num("f")*sg("f")-num("b")*sg("b"),d)*180/Math.PI,real=360*v.turns+e;
+    const tw=cfg.trackWidth,nw=tw*v.odoDeg/real,pct=100*(v.odoDeg-real)/real;
+    if(!(nw>0.02&&nw<2)){out.innerHTML='<span class="bad">That gives an impossible track width: check the measurements</span>';return;}
+    out.textContent=`Real ${real.toFixed(1)}°, odometry ${v.odoDeg.toFixed(1)}° (${pct>=0?"+":""}${pct.toFixed(2)}%). Track width ${tw.toFixed(4)} → ${nw.toFixed(4)} m, saved.`;
+    liveSet({trackWidth:+nw.toFixed(5)});};
+}
+
 // ------------------------------------------------------------------ tune page
 function buildTune(){
   // drivetrain directions
@@ -499,7 +539,10 @@ function buildTune(){
   stepEl(L,"locR",3,"Spin counter-clockwise",hasImu?"Turn the robot in place, counter-clockwise, at least half a turn. The IMU measures the angle.":"Turn the robot in place exactly this many degrees, counter-clockwise (line it up with a mark).",
     hasImu?[]:[{label:"degrees",k:"degrees",v:180}],
     (el,p)=>runStep(el,"locSpin",p,v=>{const o={};for(const k in v){if(k==="imuInverted"){liveSetFlag(v[k]>0.5);}else o[k]=v[k];}return o;}),{manual:1});
-  stepEl(L,"locOdo",4,"Odometry test","The robot drives forward, left and turns for a second each, then checks x, y and heading went the right way.",[],
+  stepEl(L,"locTw",4,"Track width check","Before: stick a long strip of tape on the floor and put the robot on it so the tape runs under its front and back marks (or front and back edge centres). The robot spins left by itself and stops near where it started; then measure how far each mark is off the tape.",
+    [{label:"turns",k:"turns",v:5},{label:"power (%)",k:"power",v:40}],
+    (el,p)=>runStep(el,"locSpinCheck",p,null,m=>{if(m.ok)twForm(el,m.values);}),{skip:lt!=0||hasImu});
+  stepEl(L,"locOdo",5,"Odometry test","The robot drives forward, left and turns for a second each, then checks x, y and heading went the right way. If it barely moves, raise the power.",[{label:"power (%)",k:"power",v:60}],
     (el,p)=>runStep(el,"testOdometry",p));
   // foresight
   const F=$("#fsSteps");F.innerHTML="";const mec=isMec(),fs=cfg;
@@ -528,7 +571,7 @@ function buildTune(){
   });
 }
 let fsRunners=[];
-function liveSetFlag(inv){cfg.imuInverted=inv;send({t:"setConfig",cfg:{imuInverted:inv}});setDirty(true);if(inv)toast("IMU direction flipped");}
+function liveSetFlag(inv){cfg.imuInverted=inv;send({t:"setConfig",cfg:{imuInverted:inv},save:true});setDirty(true);if(inv)toast("IMU direction flipped");}
 $("#runAll").onclick=()=>{
   const todo=fsRunners.filter(el=>!el.classList.contains("done"));if(!todo.length){toast("All steps are done");return;}
   queue=todo.slice(1).map(el=>()=>el.querySelector('[data-a="go"]').click());todo[0].querySelector('[data-a="go"]').click();
@@ -540,7 +583,7 @@ $("#saveDirs").onclick=()=>{if(cfg)send({t:"setConfig",cfg:{motors:cfg.motors},s
 function buildTests(){
   const T=$("#testSteps");T.innerHTML="";const mec=isMec();
   const loop=(id,name,title,hint,inputs,skip)=>stepEl(T,id,"▶",title,hint,inputs,(el,p)=>{trail.length=0;runStep(el,name,p);},{manual:1,skip});
-  loop("tOdo","testOdometry","Odometry","Drives forward, left and turns for 1 s each, then checks the readings.",[],false).querySelector('[data-a="done"]').remove();
+  loop("tOdo","testOdometry","Odometry","Drives forward, left and turns for 1 s each, then checks the readings.",[{label:"power (%)",k:"power",v:60}],false).querySelector('[data-a="done"]').remove();
   loop("tLine","testLine","Line","Drives forward and back along a line.",[{label:"distance (m)",k:"distance",v:1.0}],false);
   loop("tCurve","testCurve","Curve","A quarter-circle forward and back"+(mec?", facing the direction of travel.":" (backwards on the way back)."),[{label:"size (m)",k:"distance",v:0.8}],false);
   loop("tInt","testInterp","Interpolation","The curve again: first facing 180°, then tangent, then 0°.",[{label:"size (m)",k:"distance",v:0.8}],!mec);
@@ -613,6 +656,11 @@ field.addEventListener("pointerup",()=>{pan=null;dragIdx=-1;});
 field.addEventListener("wheel",e=>{e.preventDefault();view.scale=Math.max(30,Math.min(1200,view.scale*(e.deltaY<0?1.15:1/1.15)));},{passive:false});
 $("#zoomIn").onclick=()=>view.scale=Math.min(1200,view.scale*1.25);$("#zoomOut").onclick=()=>view.scale=Math.max(30,view.scale/1.25);
 $("#center").onclick=()=>{const p=rpose();view.cx=p.x;view.cy=p.y;};
+const testPaths={line:[[1.25,0]],u:[[1.0,0.5],[0,1.0]],s:[[0.75,0.25],[1.5,0.5]]};
+document.querySelectorAll("[data-tp]").forEach(b=>b.onclick=()=>{
+  send({t:"stop"});send({t:"setPose",x:0,y:0,h:0});trail.length=0;gotoTarget=null;activePath=null;$("#hMode").value="tangent";$("#hMode").onchange&&$("#hMode").onchange();
+  if(tel){tel.x=0;tel.y=0;tel.h=0;}
+  waypoints=testPaths[b.dataset.tp].map(q=>q.slice());toast(b.textContent+" loaded. Press Run path.");});
 $("#undoPt").onclick=()=>waypoints.pop();$("#clearPts").onclick=()=>{waypoints=[];gotoTarget=null;};
 $("#clearTrail").onclick=()=>trail.length=0;
 $("#resetPose").onclick=()=>{send({t:"setPose",x:0,y:0,h:0});trail.length=0;};
@@ -647,8 +695,8 @@ function fillConst(){
   if(!cfg)return;const t=$("#constTable");
   t.innerHTML=CONST.map(([g,ks])=>`<tr><td colspan="2" style="color:var(--text);font-weight:600;padding-top:12px">${g}</td></tr>`+ks.map(k=>`<tr><td>${k}</td><td><input type="number" step="any" data-c="${k}" value="${+(+cfg[k]).toPrecision(6)}"></td></tr>`).join("")).join("")+
     `<tr><td colspan="2" style="color:var(--text);font-weight:600;padding-top:12px">Switches</td></tr>`+FLAGS.map(k=>`<tr><td>${k}</td><td><input type="checkbox" data-f="${k}"${cfg[k]?" checked":""}></td></tr>`).join("");
-  t.querySelectorAll("[data-c]").forEach(i=>i.onchange=()=>{const v=+i.value;if(isFinite(v)){cfg[i.dataset.c]=v;send({t:"setConfig",cfg:{[i.dataset.c]:v}});setDirty(true);}});
-  t.querySelectorAll("[data-f]").forEach(i=>i.onchange=()=>{cfg[i.dataset.f]=i.checked;send({t:"setConfig",cfg:{[i.dataset.f]:i.checked}});setDirty(true);});
+  t.querySelectorAll("[data-c]").forEach(i=>i.onchange=()=>{const v=+i.value;if(isFinite(v)){cfg[i.dataset.c]=v;send({t:"setConfig",cfg:{[i.dataset.c]:v},save:true});setDirty(true);}});
+  t.querySelectorAll("[data-f]").forEach(i=>i.onchange=()=>{cfg[i.dataset.f]=i.checked;send({t:"setConfig",cfg:{[i.dataset.f]:i.checked},save:true});setDirty(true);});
 }
 
 // ------------------------------------------------------------------ render loop
