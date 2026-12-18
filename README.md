@@ -47,7 +47,10 @@ steps), converted to meters, plus support for tank drives, which Pedro doesn't h
    spin it counter-clockwise, then run the odometry test.
 5. **Tune → Foresight:** the robot runs the 10 Pedro 3 steps by itself (6 on a tank):
    max velocities, natural deceleration, heading braking, heading kP, forward/strafe
-   braking, translational gains. Give it ~1.5 m of room. *Save to robot*.
+   braking, translational gains. Give it ~1.5 m of room.
+
+   Every tuning result and constant you change is saved to the robot's flash right away,
+   so it is still there after the robot is turned off and on.
 6. **Tests**, then draw your own paths on **Paths**.
 
 ### Motor drivers and braking

@@ -12,6 +12,7 @@
 #include <string>
 
 #include "../../web/WebUi.h"
+#include "../../web/WebUiGz.h"
 
 using namespace bp;
 
@@ -155,8 +156,15 @@ void BarkhanPath::startNetwork() {
   gWs->onEvent(onWsEvent);
   gServer->addHandler(gWs);
   gServer->on("/", HTTP_GET, [](AsyncWebServerRequest* req) {
-    AsyncWebServerResponse* r = req->beginResponse(200, "text/html",
-        reinterpret_cast<const uint8_t*>(kWebUi), sizeof(kWebUi) - 1);
+    // Send the compressed page (a third of the size) to every browser that
+    // accepts it: far fewer packets to lose on a weak WiFi link.
+    AsyncWebServerResponse* r;
+    if (req->hasHeader("Accept-Encoding") && req->getHeader("Accept-Encoding")->value().indexOf("gzip") >= 0) {
+      r = req->beginResponse(200, "text/html", kWebUiGz, kWebUiGzLen);
+      r->addHeader("Content-Encoding", "gzip");
+    } else {
+      r = req->beginResponse(200, "text/html", reinterpret_cast<const uint8_t*>(kWebUi), sizeof(kWebUi) - 1);
+    }
     r->addHeader("Cache-Control", "no-cache");
     req->send(r);
   });
