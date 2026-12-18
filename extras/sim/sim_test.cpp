@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <string>
 #include <vector>
 
@@ -404,6 +405,9 @@ static void testPathMath() {
 }
 
 static void testProtocol() {
+  printf("Web page\n");
+  CHECK(std::system("python3 ../tools/make_webui_gz.py --check > /dev/null") == 0,
+        "compressed page (WebUiGz.h) matches WebUi.h");
   printf("JSON protocol\n");
   Harness H(true, LocalizerType::TwoWheelImu);
   Protocol proto(H.robot, H.cfg);
@@ -464,6 +468,26 @@ int main() {
     tuneLocalizer(H, "three-wheel");
     tuneForesight(H);
     pathTests(H, "mecanum/3-pod");
+  }
+  printf("\nTANK + drive encoders, no IMU: track width check\n");
+  {
+    Harness H(false, LocalizerType::DriveEncoders);
+    H.cfg.imu.type = ImuType::None;
+    H.loc.configure(H.cfg.loc, &H.s.enc[0], &H.s.enc[1], &H.s.enc[2], nullptr, false);
+    const float tpm = (float)(1320 / (kPi * 0.065)), trueTw = 0.22f;
+    H.cfg.loc.ticksPerMeter[0] = tpm;
+    H.cfg.loc.ticksPerMeter[1] = -tpm;
+    H.cfg.loc.trackWidth = trueTw * 1.02f;  // 2% off, like a slightly wrong Spin step
+    H.robot.applyConfig();
+    double h0 = H.s.h;
+    StepResult r = H.runStep("locSpinCheck", {{"turns", 5.0f}, {"power", 40.0f}});
+    double realDeg = (H.s.h - h0) * 180.0 / kPi;
+    CHECK(r.ok && std::fabs(r.get("turns") - 5.0f) < 1e-3f, "track width check ran: %s", r.message.c_str());
+    CHECK(std::fabs(realDeg - 1800.0) < 60.0, "stopped near 5 turns: real %.1f deg, odometry %.1f deg", realDeg, r.get("odoDeg"));
+    // what the page does with the measured real angle
+    float fixedTw = H.cfg.loc.trackWidth * r.get("odoDeg") / (float)realDeg;
+    CHECK(std::fabs(fixedTw - trueTw) < 0.0005f, "corrected track width %.4f m (true %.4f, set %.4f)", fixedTw, trueTw,
+          H.cfg.loc.trackWidth);
   }
   printf("\nTANK + drive encoders + IMU (right encoder and IMU reversed)\n");
   {

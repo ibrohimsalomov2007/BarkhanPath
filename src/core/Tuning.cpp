@@ -490,10 +490,13 @@ class HoldTest : public Step {
 
 class OdometryTest : public Step {
  public:
+  // power is 0..1. The default is 0.6, not 0.3: drivers like the L298N
+  // drop about 2 V inside the chip, so at 30% power many small robots
+  // don't move at all.
+  explicit OdometryTest(float power) : P(clampf(power, 0.1f, 1.0f)) {}
   void start(Robot& r) override { r.setPose(Pose()); prevH_ = 0; }
   bool update(Robot& r, float dt) override {
     if (stopRequested) { fail(*this, "Stopped"); return true; }
-    const float P = 0.3f;
     timer_ += dt;
     bool holo = r.drivetrain().holonomic();
     if (phase_ == 2) {
@@ -536,7 +539,55 @@ class OdometryTest : public Step {
   }
 
  private:
+  const float P;
   int phase_ = 0;
+  float timer_ = 0, total_ = 0, prevH_ = 0;
+};
+
+// ------------------------------------------------------------------ track width check
+// Spins counter-clockwise `turns` full turns by odometry, brakes, waits for the
+// robot to settle, and reports how far odometry says it turned (odoDeg). The
+// page compares that with the real angle the person measures and corrects
+// trackWidth: trackWidth * odoDeg / realDeg. Many turns make a small error easy
+// to see; the exact stopping point does not matter, since odoDeg is measured.
+class TrackWidthCheck : public Step {
+ public:
+  TrackWidthCheck(float turns, float power)
+      : target_(kTwoPi * clampf(turns, 1.0f, 20.0f)), P(clampf(power, 0.15f, 1.0f)) {}
+  void start(Robot& r) override { r.setPose(Pose()); prevH_ = r.pose().heading; }
+  bool update(Robot& r, float dt) override {
+    if (stopRequested) { r.drivetrain().stop(true); fail(*this, "Stopped"); return true; }
+    float h = r.pose().heading;
+    total_ += wrapAngle(h - prevH_);
+    prevH_ = h;
+    timer_ += dt;
+    if (!stopping_) {
+      float left = target_ - total_;
+      if (left <= deg2rad(2.0f)) {
+        stopping_ = true;
+        timer_ = 0;
+        r.drivetrain().stop(true);
+      } else {
+        r.drivetrain().drive(DrivePowers(0, 0, left < deg2rad(45.0f) ? 0.6f * P : P), false);
+        if (timer_ > 60.0f) { r.drivetrain().stop(true); fail(*this, "Took over a minute: raise the power"); return true; }
+      }
+      char b[48];
+      snprintf(b, sizeof b, "turned %.0f of %.0f deg", rad2deg(total_), rad2deg(target_));
+      status = b;
+      return false;
+    }
+    r.drivetrain().stop(true);
+    if (timer_ < 0.8f) { status = "settling"; return false; }
+    if (total_ < 0.5f * target_) { fail(*this, "The robot barely turned: check the drivetrain directions"); return true; }
+    result.values.push_back({"odoDeg", rad2deg(total_)});
+    result.values.push_back({"turns", rad2deg(target_) / 360.0f});
+    result.message = "Now measure how far the front and back marks are off the tape line.";
+    return true;
+  }
+
+ private:
+  const float target_, P;
+  bool stopping_ = false;
   float timer_ = 0, total_ = 0, prevH_ = 0;
 };
 
@@ -562,7 +613,9 @@ std::unique_ptr<Step> makeStep(const std::string& n, const Params& p, std::strin
   if (n == "testCurve") return std::unique_ptr<Step>(new LoopTest(1, param(p, "distance", 0.8f)));
   if (n == "testInterp") return std::unique_ptr<Step>(new LoopTest(2, param(p, "distance", 0.8f)));
   if (n == "testHold") return std::unique_ptr<Step>(new HoldTest());
-  if (n == "testOdometry") return std::unique_ptr<Step>(new OdometryTest());
+  if (n == "locSpinCheck")
+    return std::unique_ptr<Step>(new TrackWidthCheck(param(p, "turns", 5.0f), param(p, "power", 40.0f) / 100.0f));
+  if (n == "testOdometry") return std::unique_ptr<Step>(new OdometryTest(param(p, "power", 60.0f) / 100.0f));
   err = "unknown step " + n;
   return nullptr;
 }
