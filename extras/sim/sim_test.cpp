@@ -180,18 +180,69 @@ static void tuneForesight(Harness& H) {
   }
 }
 
+static std::vector<Vec2> sampled(const Path& p) {
+  std::vector<Vec2> pts;
+  for (size_t i = 0; i < p.size(); ++i) {
+    const Curve& c = p.segment(i).curve;
+    int n = std::max(2, (int)(c.length() / 0.002f));
+    for (int k = 0; k <= n; ++k) pts.push_back(c.get(c.parameter((float)k / n)));
+  }
+  return pts;
+}
+static float offPath(const std::vector<Vec2>& pts, Vec2 q) {
+  float best = 1e9f;
+  for (size_t i = 0; i + 1 < pts.size(); ++i) {
+    Vec2 a = pts[i], d = pts[i + 1] - a;
+    float t = clampf((q - a).dot(d) / std::fmax(d.norm2(), 1e-12f), 0, 1);
+    best = std::fmin(best, (a + d * t - q).norm());
+  }
+  return best;
+}
+
+// Optional trajectory recording for the paper's plots: set BP_TRACE_DIR to a
+// folder and every followAndMeasure() run writes <name>_path.csv (the path)
+// and <name>_run.csv (time, true position, distance from the path).
+static std::string gTraceName;
+static void traceWrite(const char* suffix, const std::string& body) {
+  const char* dir = std::getenv("BP_TRACE_DIR");
+  if (!dir || gTraceName.empty()) return;
+  std::string name = gTraceName;
+  for (char& ch : name) if (ch == '/') ch = '-';
+  std::string fn = std::string(dir) + "/" + name + suffix;
+  if (FILE* f = std::fopen(fn.c_str(), "w")) { std::fputs(body.c_str(), f); std::fclose(f); }
+}
+
 static float followAndMeasure(Harness& H, const Path& p, float& endErr, float& headErr, float& secs) {
   // true pose = odometry pose here, so measure against the robot's own path
   H.robot.follow(p);
   float maxE = 0;
   int i = 0;
+  bool tracing = std::getenv("BP_TRACE_DIR") && !gTraceName.empty();
+  std::vector<Vec2> pts;
+  std::string run = "t,x,y,off\n";
+  char buf[96];
+  if (tracing) pts = sampled(p);
+  auto record = [&](int ms) {
+    if (!tracing || ms % 10 != 0) return;
+    Vec2 q((float)H.s.x, (float)H.s.y);
+    snprintf(buf, sizeof buf, "%.3f,%.5f,%.5f,%.5f\n", ms / 1000.0f, q.x, q.y, offPath(pts, q));
+    run += buf;
+  };
   for (; i < 30000; ++i) {
     H.tick();
+    record(i);
     if (i % 10 == 0 && H.robot.mode() == Mode::Follow) maxE = std::fmax(maxE, H.robot.followerDebug().translationalError);
     if (!H.robot.busy()) break;
   }
   secs = i / 1000.0f;
-  H.run(1.0f);  // the follower keeps holding the end pose; measure where it settles
+  for (int k = 1; k <= 1000; ++k) { H.tick(); record(i + k); }  // the follower holds the end pose; measure where it settles
+  if (tracing) {
+    std::string path = "x,y\n";
+    for (size_t k = 0; k < pts.size(); k += 5) { snprintf(buf, sizeof buf, "%.5f,%.5f\n", pts[k].x, pts[k].y); path += buf; }
+    snprintf(buf, sizeof buf, "%.5f,%.5f\n", pts.back().x, pts.back().y); path += buf;
+    traceWrite("_path.csv", path);
+    traceWrite("_run.csv", run);
+  }
   Pose end = p.endPose();
   endErr = H.trueErr(end.x, end.y);
   headErr = rad2deg(std::fabs(wrapAngle((float)H.s.h - end.heading)));
@@ -210,43 +261,44 @@ static void pathTests(Harness& H, const char* label) {
 
   Path line1 = line(P(0, 0), P(1.2f, 0));
   if (H.s.mecanum) line1.constant(hd); else line1.tangent();
-  maxE = followAndMeasure(H, line1, endE, headE, secs);
+  gTraceName = std::string(label) + "_line"; maxE = followAndMeasure(H, line1, endE, headE, secs);
   CHECK(maxE < 0.03f && endE < 0.02f, "%s line 1.2 m: %.1f s, max off-path %.1f cm, stopped %.1f cm from end", label,
         secs, maxE * 100, endE * 100);
 
   Path back = line(P(1.2f, 0), P(0, 0));
   if (H.s.mecanum) back.constant(hd); else back.reverseTangent();
-  maxE = followAndMeasure(H, back, endE, headE, secs);
+  gTraceName = std::string(label) + "_lineback"; maxE = followAndMeasure(H, back, endE, headE, secs);
   CHECK(maxE < 0.03f && endE < 0.02f, "%s line back%s: max off-path %.1f cm, end %.1f cm", label,
         H.s.mecanum ? "" : " (reversed)", maxE * 100, endE * 100);
 
   Path c = curve({P(0, 0), P(0.8f, 0), P(0.8f, 0.8f)}).tangent();
-  maxE = followAndMeasure(H, c, endE, headE, secs);
+  gTraceName = std::string(label) + "_quarter"; maxE = followAndMeasure(H, c, endE, headE, secs);
   CHECK(maxE < 0.05f && endE < 0.02f && headE < 4, "%s quarter-circle curve: max off-path %.1f cm, end %.1f cm, heading %.1f deg",
         label, maxE * 100, endE * 100, headE);
 
   Path c2 = curve({P(0.8f, 0.8f), P(0.8f, 0), P(0, 0)});
   if (H.s.mecanum) c2.tangent(); else c2.reverseTangent();
-  maxE = followAndMeasure(H, c2, endE, headE, secs);
+  gTraceName = std::string(label) + "_quarterback"; maxE = followAndMeasure(H, c2, endE, headE, secs);
   CHECK(maxE < 0.05f && endE < 0.02f, "%s curve back: max off-path %.1f cm, end %.1f cm", label, maxE * 100, endE * 100);
 
   if (H.s.mecanum) {
     Path s = chain({curve({P(0, 0), P(0.6f, 0), P(0.6f, 0.5f), P(1.2f, 0.5f)}), line(P(1.2f, 0.5f), P(1.8f, 0.5f))})
                  .linear(hd, hd + 90);
-    maxE = followAndMeasure(H, s, endE, headE, secs);
+    gTraceName = std::string(label) + "_scurve"; maxE = followAndMeasure(H, s, endE, headE, secs);
     CHECK(maxE < 0.05f && endE < 0.02f && headE < 3,
           "%s S-curve + line chain, turning 90 deg on the way: %.1f s, max off-path %.1f cm, end %.1f cm, heading %.1f deg",
           label, secs, maxE * 100, endE * 100, headE);
     Path in = curve({P(1.8f, 0.5f), P(1.0f, 0.5f), P(1.0f, -0.3f), P(0, 0)})
                   .piecewise({{0.5f, HeadingRule::tangent()}, {1.0f, HeadingRule::constant(hd)}});
-    maxE = followAndMeasure(H, in, endE, headE, secs);
+    gTraceName = std::string(label) + "_curveback"; maxE = followAndMeasure(H, in, endE, headE, secs);
     CHECK(maxE < 0.06f && endE < 0.02f && headE < 3, "%s piecewise heading back to start: max %.1f cm, end %.1f cm, heading %.1f deg",
           label, maxE * 100, endE * 100, headE);
   } else {
     Path s = curve({P(0, 0), P(0.6f, 0), P(0.6f, 0.5f), P(1.2f, 0.5f)}).tangent();
-    maxE = followAndMeasure(H, s, endE, headE, secs);
+    gTraceName = std::string(label) + "_scurve"; maxE = followAndMeasure(H, s, endE, headE, secs);
     CHECK(maxE < 0.05f && endE < 0.025f, "%s S-curve: max off-path %.1f cm, end %.1f cm", label, maxE * 100, endE * 100);
   }
+  gTraceName.clear();
   // Hold: push the robot 10 cm sideways/back and let go
   Pose hp = H.robot.pose();
   H.robot.hold(hp);
@@ -267,25 +319,6 @@ static void pathTests(Harness& H, const char* label) {
 // and a grippier floor (both without re-tuning).
 
 struct RunResult { float maxOff = 0, rmsOff = 0, stopErr = 0, endErr = 0, secs = 0; bool ok = false; };
-
-static std::vector<Vec2> sampled(const Path& p) {
-  std::vector<Vec2> pts;
-  for (size_t i = 0; i < p.size(); ++i) {
-    const Curve& c = p.segment(i).curve;
-    int n = std::max(2, (int)(c.length() / 0.002f));
-    for (int k = 0; k <= n; ++k) pts.push_back(c.get(c.parameter((float)k / n)));
-  }
-  return pts;
-}
-static float offPath(const std::vector<Vec2>& pts, Vec2 q) {
-  float best = 1e9f;
-  for (size_t i = 0; i + 1 < pts.size(); ++i) {
-    Vec2 a = pts[i], d = pts[i + 1] - a;
-    float t = clampf((q - a).dot(d) / std::fmax(d.norm2(), 1e-12f), 0, 1);
-    best = std::fmin(best, (a + d * t - q).norm());
-  }
-  return best;
-}
 
 static RunResult runOnce(Harness& H, const Path& p, Pose start) {
   H.robot.stop();
