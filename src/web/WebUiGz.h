@@ -4,7 +4,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
-static const size_t kWebUiGzLen = 18701;
+static const size_t kWebUiGzLen = 19425;
 static const uint8_t kWebUiGz[] = {
 #include "WebUiGz1.inc"
 #include "WebUiGz2.inc"

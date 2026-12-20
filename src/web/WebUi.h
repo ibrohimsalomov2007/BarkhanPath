@@ -232,6 +232,8 @@ table.const input{max-width:140px}
     <p class="hint">Puts the robot at 0,0 facing 0° and loads the path. Place the robot on the start mark first.</p>
     <div class="row"><button class="pri" id="runPath">Run path</button><button id="undoPt">Undo</button><button id="clearPts">Clear</button></div>
     <p class="hint" id="runRes">Last run: <b id="rrF">–</b> · max off-path <b id="rrMax">–</b> · robot x <b id="rrX">–</b>, y <b id="rrY">–</b></p>
+    <div class="row"><button id="dlRuns">Download runs (0)</button><button id="clearRuns">Clear runs</button></div>
+    <p class="hint">Every path run is recorded: the planned path and the robot's position 20 times a second, as a CSV file for plotting. Reloading the page clears them.</p>
     <div class="row"><button id="exportCode">Export code</button><button id="clearTrail">Clear trail</button></div>
     <div class="sub">Position</div>
     <div class="row"><button id="resetPose">Robot is at 0,0 facing 0°</button></div>
@@ -310,14 +312,32 @@ function onMsg(m){
 // (updated for 1.5 s after following stops, while it settles).
 let runTrack=null;
 function followerName(){return cfg&&cfg.useL1&&!isMec()?`L1 ${(+cfg.l1Distance).toFixed(2)} m`:"Foresight";}
+// Every path run is recorded (pose at telemetry rate, 20 Hz) so it can be
+// downloaded as CSV and plotted: the planned path against where the robot went.
+const recRuns=[];
 function trackRun(m){
   if(m.mode==="follow"){
-    if(!runTrack||runTrack.done){runTrack={max:0,done:false,f:followerName()};$("#rrF").textContent=runTrack.f+" (running)";$("#rrX").textContent=$("#rrY").textContent="–";}
+    if(!runTrack||runTrack.done){runTrack={max:0,done:false,f:followerName()};$("#rrF").textContent=runTrack.f+" (running)";$("#rrX").textContent=$("#rrY").textContent="–";
+      const segs=activePath||[];
+      runTrack.rec={n:recRuns.length+1,f:runTrack.f,t0:m.rt,path:segs.flatMap((sg,k)=>Array.from({length:41},(_,i)=>bez(sg,i/40)).slice(k?1:0)),s:[]};
+      recRuns.push(runTrack.rec);if(recRuns.length>50)recRuns.shift();updRec();}
     if(m.te!=null)runTrack.max=Math.max(runTrack.max,Math.abs(m.te));
     $("#rrMax").textContent=(runTrack.max*100).toFixed(1)+" cm";
   }else if(runTrack&&!runTrack.done){runTrack.done=true;runTrack.end=m.rt;$("#rrF").textContent=runTrack.f;}
   if(runTrack&&runTrack.done&&m.rt-runTrack.end<1500){$("#rrX").textContent=fmt(m.x)+" m";$("#rrY").textContent=fmt(m.y)+" m";}
+  // keep recording for 1.5 s after the follower finishes, while the robot settles
+  if(runTrack&&runTrack.rec&&(!runTrack.done||m.rt-runTrack.end<1500))
+    runTrack.rec.s.push([(m.rt-runTrack.rec.t0)/1000,m.x,m.y,m.h,m.te,m.cx,m.cy,m.mode]);
 }
+function updRec(){const b=$("#dlRuns");if(b)b.textContent=`Download runs (${recRuns.length})`;}
+function downloadRuns(){
+  if(!recRuns.length){toast("No runs recorded yet");return;}
+  const f=v=>v==null?"":(+v).toFixed(4),rows=["run,follower,kind,t_s,x_m,y_m,heading_deg,follower_error_m,closest_x_m,closest_y_m,mode"];
+  for(const r of recRuns){
+    for(const q of r.path)rows.push(`${r.n},${r.f},path,,${f(q[0])},${f(q[1])},,,,,`);
+    for(const q of r.s)rows.push(`${r.n},${r.f},robot,${q[0].toFixed(3)},${f(q[1])},${f(q[2])},${f(q[3])},${f(q[4])},${f(q[5])},${f(q[6])},${q[7]}`);}
+  const a=document.createElement("a");a.href=URL.createObjectURL(new Blob([rows.join("\n")+"\n"],{type:"text/csv"}));
+  a.download="barkhanpath_runs.csv";document.body.appendChild(a);a.click();setTimeout(()=>{URL.revokeObjectURL(a.href);a.remove();},1000);}
 function onTel(m){
   tel=m;m.rt=performance.now();trackRun(m);
   hist.push(m);while(hist.length&&m.rt-hist[0].rt>12000)hist.shift();
@@ -663,6 +683,7 @@ document.querySelectorAll("[data-tp]").forEach(b=>b.onclick=()=>{
   waypoints=testPaths[b.dataset.tp].map(q=>q.slice());toast(b.textContent+" loaded. Press Run path.");});
 $("#undoPt").onclick=()=>waypoints.pop();$("#clearPts").onclick=()=>{waypoints=[];gotoTarget=null;};
 $("#clearTrail").onclick=()=>trail.length=0;
+$("#dlRuns").onclick=downloadRuns;$("#clearRuns").onclick=()=>{recRuns.length=0;updRec();toast("Runs cleared");};
 $("#resetPose").onclick=()=>{send({t:"setPose",x:0,y:0,h:0});trail.length=0;};
 $("#turnGo").onclick=()=>send({t:"turn",h:+$("#turnDeg").value});
 $("#holdHere").onclick=()=>send({t:"hold"});
